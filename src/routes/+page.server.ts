@@ -55,6 +55,13 @@ export const load: PageServerLoad = async () => {
 			ORDER BY count DESC
 		`);
 
+		// 5. Get scraped statistical leaders
+		const scrapedLeadersRes = await query(`
+			SELECT category, fighter_name, value_label, rank
+			FROM statistical_leaders
+			ORDER BY category, rank
+		`);
+
 		return {
 			stats: {
 				totalFights,
@@ -63,7 +70,8 @@ export const load: PageServerLoad = async () => {
 			},
 			recentFights,
 			accuracyLeaders: accuracyLeadersRes.rows,
-			divisionBreakdown: divisionBreakdownRes.rows
+			divisionBreakdown: divisionBreakdownRes.rows,
+			scrapedLeaders: scrapedLeadersRes.rows
 		};
 	} catch (error) {
 		console.error('Failed to load page server data:', error);
@@ -71,7 +79,8 @@ export const load: PageServerLoad = async () => {
 			stats: { totalFights: 0, totalFighters: 0, totalRounds: 0 },
 			recentFights: [],
 			accuracyLeaders: [],
-			divisionBreakdown: []
+			divisionBreakdown: [],
+			scrapedLeaders: []
 		};
 	}
 };

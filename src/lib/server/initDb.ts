@@ -47,6 +47,18 @@ export async function initializeDatabase() {
 			);
 		`);
 
+		// 4. Create Statistical Leaders Table
+		await query(`
+			CREATE TABLE IF NOT EXISTS statistical_leaders (
+				id SERIAL PRIMARY KEY,
+				category VARCHAR(255) NOT NULL,
+				fighter_name VARCHAR(255) NOT NULL,
+				value_label VARCHAR(100) NOT NULL,
+				rank INT NOT NULL,
+				created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+			);
+		`);
+
 		console.log('Database tables verified/created successfully.');
 
 		// 4. Seed Database if Empty
@@ -58,6 +70,29 @@ export async function initializeDatabase() {
 			await seedMockData();
 		} else {
 			console.log(`Database already seeded. Found ${fightCount} fights.`);
+		}
+
+		// Seed Statistical Leaders if empty
+		const leadersCountResult = await query('SELECT COUNT(*) FROM statistical_leaders');
+		const leadersCount = parseInt(leadersCountResult.rows[0].count, 10);
+		if (leadersCount === 0) {
+			console.log('Seeding mock statistical leaders...');
+			const mockLeaders = [
+				{ category: 'PLUS MINUS', fighter_name: 'SHAKUR STEVENSON', value_label: '23', rank: 1 },
+				{ category: 'PLUS MINUS', fighter_name: 'OSCAR COLLAZO', value_label: '19.7', rank: 2 },
+				{ category: 'PLUS MINUS', fighter_name: 'DAVID BENAVIDEZ', value_label: '17', rank: 3 },
+				{ category: 'AVG TOTAL PUNCHES THROWN/ROUND', fighter_name: 'WILLIAM ZEPEDA', value_label: '92.2', rank: 1 },
+				{ category: 'AVG TOTAL PUNCHES THROWN/ROUND', fighter_name: 'ROMAN GONZALEZ', value_label: '89.1', rank: 2 },
+				{ category: 'TOTAL CONNECT PERCENTAGE', fighter_name: 'SHAKUR STEVENSON', value_label: '40.9%', rank: 1 },
+				{ category: 'TOTAL CONNECT PERCENTAGE', fighter_name: 'FILIP HRGOVIC', value_label: '38.8%', rank: 2 }
+			];
+			for (const leader of mockLeaders) {
+				await query(
+					'INSERT INTO statistical_leaders (category, fighter_name, value_label, rank) VALUES ($1, $2, $3, $4)',
+					[leader.category, leader.fighter_name, leader.value_label, leader.rank]
+				);
+			}
+			console.log('Seeding mock statistical leaders completed.');
 		}
 	} catch (error) {
 		console.error('Error initializing database:', error);

@@ -14,6 +14,20 @@
 	let stats = $derived(data.stats);
 	let recentFights = $derived(data.recentFights);
 	let accuracyLeaders = $derived(data.accuracyLeaders);
+	let scrapedLeaders = $derived(data.scrapedLeaders || []);
+
+	function groupLeadersByCategory(leaders: any[]) {
+		const groups: Record<string, any[]> = {};
+		for (const leader of leaders) {
+			if (!groups[leader.category]) {
+				groups[leader.category] = [];
+			}
+			if (groups[leader.category].length < 5) {
+				groups[leader.category].push(leader);
+			}
+		}
+		return groups;
+	}
 </script>
 
 <div class="page-header">
@@ -238,6 +252,44 @@
 					</div>
 				{/each}
 			</div>
+		</div>
+	{/if}
+</div>
+
+<!-- CompuBox Statistical Leaders (Scraped Live) -->
+<div class="card" style="margin-top: 24px;">
+	<h2 style="font-size: 1.25rem; margin-bottom: 24px; display: flex; align-items: center; gap: 8px;">
+		<Target size={18} style="color: var(--accent-gold);" />
+		Live CompuBox Categorical Leaders
+	</h2>
+	
+	{#if scrapedLeaders.length === 0}
+		<div style="text-align: center; padding: 40px 0; color: var(--text-secondary);">
+			<p>No live leaders imported. Run the scraper in live mode to import statistical leaders.</p>
+		</div>
+	{:else}
+		<!-- Group by category and display as cards in a responsive grid -->
+		<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px;">
+			{#each Object.entries(groupLeadersByCategory(scrapedLeaders)) as [category, list]}
+				<div style="background: rgba(255, 255, 255, 0.02); border: 1px solid rgba(255, 255, 255, 0.03); border-radius: 12px; padding: 16px; display: flex; flex-direction: column;">
+					<h3 style="font-size: 0.85rem; font-weight: 750; color: var(--accent-gold); border-bottom: 1px solid rgba(255, 255, 255, 0.05); padding-bottom: 8px; margin-bottom: 12px; letter-spacing: 0.05em; text-transform: uppercase;">
+						{category}
+					</h3>
+					<div style="display: flex; flex-direction: column; gap: 8px; flex-grow: 1; justify-content: flex-start;">
+						{#each list as item}
+							<div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; padding: 4px 0;">
+								<div style="display: flex; align-items: center; gap: 8px;">
+									<span style="font-weight: 800; color: var(--text-muted); font-size: 0.75rem; width: 16px;">#{item.rank}</span>
+									<span style="font-weight: 600; color: var(--text-primary);">{item.fighter_name}</span>
+								</div>
+								<span style="font-family: var(--font-title); font-weight: 700; color: var(--accent-red); background: rgba(255, 46, 84, 0.08); padding: 2px 8px; border-radius: 4px; font-size: 0.8rem;">
+									{item.value_label}
+								</span>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/each}
 		</div>
 	{/if}
 </div>

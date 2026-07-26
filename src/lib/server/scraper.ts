@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import { query } from './db.js';
 import { mockFights } from './mockData.js';
+import { PDFParse } from 'pdf-parse';
 
 export interface ScraperLog {
 	timestamp: string;
@@ -48,6 +49,8 @@ export async function runScraper(mode: 'live' | 'simulation' = 'simulation') {
 			addLog('Executing SIMULATED scrape (Offline mode).', 'info');
 			await executeSimulatedScrape();
 		}
+		
+		await deleteDuplicateFights();
 	} catch (error: any) {
 		addLog(`Scraper stopped due to error: ${error.message || error}`, 'error');
 	} finally {
@@ -75,6 +78,43 @@ async function executeLiveScrape() {
 		addLog('Successfully loaded homepage. Parsing HTML...', 'success');
 
 		const $ = cheerio.load(html);
+
+		// Parse and save Statistical Leaders
+		const leaders: { category: string; fighter_name: string; value_label: string; rank: number }[] = [];
+		$('.categorical-leaders-block div[class*="col-"]').each((i, block) => {
+			const categoryName = $(block).find('.row-header div').first().text().trim();
+			if (!categoryName) return;
+
+			let rank = 1;
+			$(block).find('.row').each((j, row) => {
+				if ($(row).hasClass('row-header')) return; // skip header
+				
+				const fighterName = $(row).find('div').first().text().trim();
+				const valueLabel = $(row).find('div').last().text().trim();
+				
+				if (fighterName && valueLabel && fighterName !== categoryName) {
+					leaders.push({
+						category: categoryName,
+						fighter_name: fighterName,
+						value_label: valueLabel,
+						rank: rank++
+					});
+				}
+			});
+		});
+
+		if (leaders.length > 0) {
+			addLog(`Scraped ${leaders.length} statistical leaders. Saving to database...`, 'info');
+			await query('DELETE FROM statistical_leaders');
+			for (const leader of leaders) {
+				await query(
+					'INSERT INTO statistical_leaders (category, fighter_name, value_label, rank) VALUES ($1, $2, $3, $4)',
+					[leader.category, leader.fighter_name, leader.value_label, leader.rank]
+				);
+			}
+			addLog('Successfully updated statistical leaders in database.', 'success');
+		}
+
 		const fightLinks: { url: string; title: string }[] = [];
 
 		// CompuBox pages usually list fights in articles with a link
@@ -130,7 +170,7 @@ async function executeLiveScrape() {
 		let importedCount = 0;
 		for (const link of fightLinks.slice(0, 3)) { // Limit to 3 for testing
 			addLog(`Processing fight page: ${link.title}...`, 'info');
-			const parsed = await parseFightPage(link.url);
+			const parsed = await parseFightPage(link.url, link.title);
 			if (parsed) {
 				const success = await saveScrapedFight(parsed);
 				if (success) importedCount++;
@@ -150,7 +190,7 @@ async function executeLiveScrape() {
 	}
 }
 
-async function parseFightPage(url: string) {
+async function parseFightPage(url: string, defaultTitle?: string) {
 	try {
 		addLog(`Requesting page: ${url}...`, 'info');
 		const response = await fetch(url, {
@@ -161,8 +201,114 @@ async function parseFightPage(url: string) {
 
 		const contentType = response.headers.get('content-type') || '';
 		if (contentType.includes('application/pdf')) {
-			addLog(`Page is a PDF file (${url}). Cheerio cannot parse PDF files directly.`, 'error');
-			return null;
+			addLog(`Page is a PDF file (${url}). Initiating PDF parser...`, 'info');
+			
+			const arrayBuffer = await response.arrayBuffer();
+			const buffer = Buffer.from(arrayBuffer);
+			const pdfParser = new PDFParse({ data: buffer });
+			const pdfResult = await pdfParser.getText();
+			const text = pdfResult.text;
+			
+			const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+			if (lines.length === 0) {
+				addLog('PDF text extraction returned no content.', 'error');
+				return null;
+			}
+
+			// Parse date & location
+			const dateLocLine = lines.find(line => /^\d{2}\/\d{2}\/\d{2,4}\s*-\s*/.test(line));
+			let date = new Date().toISOString().split('T')[0];
+			let location = 'Unknown';
+			if (dateLocLine) {
+				const match = dateLocLine.match(/^(\d{2}\/\d{2}\/\d{2,4})\s*-\s*(.*)$/);
+				if (match) {
+					const rawDate = match[1];
+					location = match[2].trim();
+					const parts = rawDate.split('/');
+					if (parts.length === 3) {
+						let year = parts[2];
+						if (year.length === 2) year = '20' + year;
+						date = `${year}-${parts[0].padStart(2, '0')}-${parts[1].padStart(2, '0')}`;
+					}
+				}
+			}
+
+			// Helper to parse sections
+			function parseSection(sectionTitle: string) {
+				const index = lines.findIndex(line => line.toLowerCase().includes(sectionTitle.toLowerCase()));
+				if (index === -1) return null;
+				const fighterALine = lines[index + 2];
+				const fighterBLine = lines[index + 4];
+
+				function extractStats(line: string) {
+					if (!line) return [];
+					const parts = line.split(/\s+/);
+					return parts.filter(p => /^\d+\/\d+$/.test(p)).map(p => {
+						const [landed, thrown] = p.split('/').map(Number);
+						return { landed, thrown };
+					});
+				}
+
+				return {
+					fighterA: extractStats(fighterALine),
+					fighterB: extractStats(fighterBLine)
+				};
+			}
+
+			const totalPunches = parseSection("Total Punches Landed / Thrown");
+			const jabs = parseSection("Jab Landed / Thrown");
+			const power = parseSection("Power Punches Landed / Thrown");
+
+			if (!totalPunches || !jabs || !power) {
+				addLog('Failed to parse required statistics tables from the PDF.', 'error');
+				return null;
+			}
+
+			const numRounds = totalPunches.fighterA.length;
+			addLog(`Successfully parsed ${numRounds} rounds from PDF.`, 'success');
+
+			// Reconstruct fighter names from default title if available
+			let fighterA = 'Fighter A';
+			let fighterB = 'Fighter B';
+			if (defaultTitle) {
+				const cleanTitle = defaultTitle.replace(/stats/gi, '').replace(/compubox/gi, '').trim();
+				const vsParts = cleanTitle.split(/\bvs\b|\bvs\.\b|\band\b/i);
+				if (vsParts.length === 2) {
+					fighterA = vsParts[0].trim();
+					fighterB = vsParts[1].trim();
+				}
+			}
+
+			const roundsData = [];
+			for (let r = 0; r < numRounds; r++) {
+				roundsData.push({
+					round_number: r + 1,
+					fighter_a: {
+						jabs_thrown: jabs.fighterA[r]?.thrown || 0,
+						jabs_landed: jabs.fighterA[r]?.landed || 0,
+						power_thrown: power.fighterA[r]?.thrown || 0,
+						power_landed: power.fighterA[r]?.landed || 0
+					},
+					fighter_b: {
+						jabs_thrown: jabs.fighterB[r]?.thrown || 0,
+						jabs_landed: jabs.fighterB[r]?.landed || 0,
+						power_thrown: power.fighterB[r]?.thrown || 0,
+						power_landed: power.fighterB[r]?.landed || 0
+					}
+				});
+			}
+
+			return {
+				fighter_a: { name: fighterA, record: 'N/A', stance: 'Orthodox', division: 'N/A' },
+				fighter_b: { name: fighterB, record: 'N/A', stance: 'Orthodox', division: 'N/A' },
+				date,
+				location,
+				division: 'N/A',
+				result: lines[0] || `${fighterA} vs ${fighterB}`,
+				total_rounds: numRounds,
+				source_url: url,
+				rounds: roundsData
+			};
 		}
 
 		const html = await response.text();
@@ -341,5 +487,34 @@ async function saveScrapedFight(fight: any) {
 	} catch (error) {
 		addLog(`Failed to save fight ${fight.fighter_a.name} vs ${fight.fighter_b.name}: ${error}`, 'error');
 		return false;
+	}
+}
+
+async function deleteDuplicateFights() {
+	addLog('Cleaning up duplicate fight records from the database...', 'info');
+	try {
+		// Keep the first fight (lowest ID) for each unique pair of fighters and date
+		const deleteRes = await query(`
+			DELETE FROM fights f
+			WHERE f.id > (
+				SELECT MIN(f2.id)
+				FROM fights f2
+				WHERE (
+					(f.fighter_a_id = f2.fighter_a_id AND f.fighter_b_id = f2.fighter_b_id)
+					OR
+					(f.fighter_a_id = f2.fighter_b_id AND f.fighter_b_id = f2.fighter_a_id)
+				)
+				AND f.date = f2.date
+			)
+		`);
+		
+		const deletedCount = deleteRes.rowCount || 0;
+		if (deletedCount > 0) {
+			addLog(`Successfully deleted ${deletedCount} duplicate fight record(s) and their round statistics.`, 'success');
+		} else {
+			addLog('No duplicate fight records found.', 'success');
+		}
+	} catch (error) {
+		addLog(`Error deleting duplicate fights: ${error}`, 'error');
 	}
 }
