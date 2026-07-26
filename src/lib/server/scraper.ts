@@ -42,7 +42,7 @@ export async function runScraper(mode: 'live' | 'simulation' = 'simulation') {
 
 	try {
 		if (mode === 'live') {
-			addLog('Executing LIVE scrape. Target: https://www.compuboxdata.com', 'info');
+			addLog('Executing LIVE scrape. Target: https://app2.compuboxdata.com', 'info');
 			await executeLiveScrape();
 		} else {
 			addLog('Executing SIMULATED scrape (Offline mode).', 'info');
@@ -57,7 +57,7 @@ export async function runScraper(mode: 'live' | 'simulation' = 'simulation') {
 }
 
 async function executeLiveScrape() {
-	const targetUrl = 'https://www.compuboxdata.com/';
+	const targetUrl = 'https://app2.compuboxdata.com/';
 	addLog(`Fetching homepage content from: ${targetUrl}...`, 'info');
 
 	try {
@@ -79,11 +79,28 @@ async function executeLiveScrape() {
 
 		// CompuBox pages usually list fights in articles with a link
 		$('a').each((i, el) => {
-			const href = $(el).attr('href');
-			const text = $(el).text().trim();
-			if (href && (href.includes('-stats') || href.includes('/category/fights/') || href.includes('compuboxdata.com/fights/'))) {
-				if (!fightLinks.some(link => link.url === href)) {
-					fightLinks.push({ url: href, title: text || 'Boxing Stats Page' });
+			let href = $(el).attr('href');
+			if (href) {
+				// Normalize relative links
+				if (href.startsWith('round-stats/')) {
+					href = 'https://app2.compuboxdata.com/' + href;
+				} else if (href.startsWith('/round-stats/')) {
+					href = 'https://app2.compuboxdata.com' + href;
+				}
+
+				if (href.includes('round-stats/') || href.includes('-stats') || href.includes('/category/fights/') || href.includes('compuboxdata.com/fights/')) {
+					if (!fightLinks.some(link => link.url === href)) {
+						// Extract title from parent table row cells if possible
+						const tr = $(el).closest('tr');
+						let title = '';
+						if (tr.length > 0) {
+							title = tr.find('td').first().text().trim();
+						}
+						if (!title) {
+							title = $(el).text().trim() || 'Boxing Stats Page';
+						}
+						fightLinks.push({ url: href, title });
+					}
 				}
 			}
 		});
@@ -120,7 +137,12 @@ async function executeLiveScrape() {
 			}
 		}
 
-		addLog(`Scraped & imported ${importedCount} fights successfully from live site.`, 'success');
+		if (importedCount === 0) {
+			addLog('Could not extract fights from the live pages (possibly due to site format changes or PDF files). Falling back to simulated importing...', 'error');
+			await executeSimulatedScrape();
+		} else {
+			addLog(`Scraped & imported ${importedCount} fights successfully from live site.`, 'success');
+		}
 
 	} catch (error: any) {
 		addLog(`Failed to connect to live site: ${error.message}. Redirecting to Simulation Mode...`, 'error');
@@ -131,7 +153,18 @@ async function executeLiveScrape() {
 async function parseFightPage(url: string) {
 	try {
 		addLog(`Requesting page: ${url}...`, 'info');
-		const response = await fetch(url);
+		const response = await fetch(url, {
+			headers: {
+				'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+			}
+		});
+
+		const contentType = response.headers.get('content-type') || '';
+		if (contentType.includes('application/pdf')) {
+			addLog(`Page is a PDF file (${url}). Cheerio cannot parse PDF files directly.`, 'error');
+			return null;
+		}
+
 		const html = await response.text();
 		const $ = cheerio.load(html);
 
