@@ -4,7 +4,7 @@ build
 .git
 .npmrc
 .vscode
-package-lock.json
 npm-debug.log
 .env
 .env.*
+
